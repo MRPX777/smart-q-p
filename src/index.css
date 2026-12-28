@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --navy-primary: #0F2C59;
+    --navy-deep: #102A43;
+    --clinical-bg: #F8FAFC;
+    --clinical-white: #FFFFFF;
+  }
+
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  body {
+    font-family: 'Sarabun', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #F8FAFC;
+    color: #0F2C59;
+    margin: 0;
+  }
+
+  h1, h2, h3, .font-heading {
+    font-family: 'Prompt', 'Sarabun', sans-serif;
+  }
+}
+
+/* TV Display Extra-Large Queue Number with crisp black outline */
+.tv-queue-number {
+  color: #1D63DC;
+  -webkit-text-stroke: 5px #000000;
+  paint-order: stroke fill;
+  text-shadow: 0 8px 24px rgba(15, 44, 89, 0.16);
+  line-height: 0.9;
+  letter-spacing: 0.04em;
+}
+
+.staff-queue-number {
+  color: #1D75E8;
+  -webkit-text-stroke: 2px #0A192F;
+  paint-order: stroke fill;
+}
+
+@keyframes tvCallBlink {
+  0%, 100% {
+    box-shadow: 0 0 0 4px #0F2C59, 0 12px 32px rgba(15, 44, 89, 0.2);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 8px #1D75E8, 0 16px 40px rgba(29, 117, 232, 0.35);
+    transform: scale(1.012);
+  }
+}
+
+.animate-tv-call {
+  animation: tvCallBlink 0.7s ease-in-out 4;
+}
+
+@keyframes codeCallPulse {
+  0%, 100% {
+    background-color: rgba(220, 38, 38, 0.94);
+  }
+  50% {
+    background-color: rgba(153, 27, 27, 0.97);
+  }
+}
+
+.animate-code-call {
+  animation: codeCallPulse 0.8s ease-in-out infinite;
+}
