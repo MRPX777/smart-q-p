@@ -288,17 +288,21 @@ function writeLocal<T>(key: string, value: T) {
 export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
   const [stations, setStations] = useState<SqpStation[]>(DEFAULT_STATIONS);
   const [queues, setQueues] = useState<SqpQueue[]>(() => {
+    if (isSupabaseConfigured) return [];
     const existing = readLocal<SqpQueue[] | null>(STORAGE_QUEUES_KEY, null);
     if (existing && existing.length > 0) return existing;
     const seeded = createInitialDemoQueues();
     writeLocal(STORAGE_QUEUES_KEY, seeded);
     return seeded;
   });
-  const [logs, setLogs] = useState<SqpQueueLog[]>(() => readLocal<SqpQueueLog[]>(STORAGE_LOGS_KEY, []));
+  const [logs, setLogs] = useState<SqpQueueLog[]>(() =>
+    isSupabaseConfigured ? [] : readLocal<SqpQueueLog[]>(STORAGE_LOGS_KEY, [])
+  );
   const [codeCalls, setCodeCalls] = useState<SqpCodeCallLog[]>(() =>
-    readLocal<SqpCodeCallLog[]>(STORAGE_CODE_CALL_KEY, [])
+    isSupabaseConfigured ? [] : readLocal<SqpCodeCallLog[]>(STORAGE_CODE_CALL_KEY, [])
   );
   const [activeCodeCall, setActiveCodeCall] = useState<SqpCodeCallLog | null>(() => {
+    if (isSupabaseConfigured) return null;
     const initial = readLocal<SqpCodeCallLog[]>(STORAGE_CODE_CALL_KEY, []);
     return initial.find((c) => c.is_active && c.status !== 'ENDED') ?? null;
   });
@@ -736,7 +740,6 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
           .update({
             status: toDbStatus('SERVING'),
             called_at: nowIso,
-            wait_time_sec: waitSec,
             current_station_code: targetRoom,
             assigned_room_code: targetRoom,
           })
@@ -834,7 +837,6 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
           .update({
             status: toDbStatus('COMPLETED'),
             completed_at: nowIso,
-            service_time_sec: serviceSec,
           })
           .eq('id', queue.id);
         if (error) {
