@@ -212,21 +212,43 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  v_station text;
-  v_prefix  text;
-  v_qnum    text;
-  v_triage  text;
-  v_status  text;
+  v_station  text;
+  v_prefix   text;
+  v_qnum     text;
+  v_triage   text;
+  v_status   text;
+  v_qdate    date;
+  v_existing uuid;
 BEGIN
   IF pg_trigger_depth() > 1 THEN
     RETURN NEW;
   END IF;
 
+  v_qdate   := coalesce(NEW.queue_date, (now() AT TIME ZONE 'Asia/Bangkok')::date);
   v_station := public.sqp_map_register_dept_to_station(NEW.dept_code, NEW.service_point);
 
   SELECT n.clinic_prefix, n.queue_number
     INTO v_prefix, v_qnum
   FROM public.sqp_normalize_register_queue(NEW.dept_code, NEW.ticket_no, left(NEW.ticket_no, 1)) AS n;
+
+  -- If RegisterHIS already synced this exact ticket via queue_tickets in the last 15s,
+  -- attach source_demo_ticket_id to that existing row instead of creating a duplicate.
+  SELECT id INTO v_existing
+  FROM public.sqp_queues
+  WHERE source_app = 'REGISTER_HIS'
+    AND service_date = v_qdate
+    AND queue_number = v_qnum
+    AND source_demo_ticket_id IS NULL
+    AND created_at >= coalesce(NEW.created_at, now()) - interval '15 seconds'
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  IF v_existing IS NOT NULL THEN
+    UPDATE public.sqp_queues
+    SET source_demo_ticket_id = NEW.id
+    WHERE id = v_existing;
+    RETURN NEW;
+  END IF;
 
   IF coalesce(NEW.is_emergency, false) OR v_station = 'ER_ROOM' THEN
     v_triage := 'RED';
@@ -256,7 +278,7 @@ BEGIN
     source_app
   )
   VALUES (
-    coalesce(NEW.queue_date, (now() AT TIME ZONE 'Asia/Bangkok')::date),
+    v_qdate,
     v_qnum,
     v_prefix,
     v_triage,
