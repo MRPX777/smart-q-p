@@ -76,6 +76,13 @@ export const LoginSetupScreen: React.FC<LoginSetupScreenProps> = ({
     return () => clearInterval(t);
   }, []);
 
+  // Keep selected staffStation synced with loaded Supabase stations
+  useEffect(() => {
+    if (staffStations.length > 0 && !staffStations.some((s) => s.station_code === staffStation)) {
+      setStaffStation(staffStations[0].station_code);
+    }
+  }, [staffStations, staffStation]);
+
   // SSO / Existing Supabase Session Check
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;

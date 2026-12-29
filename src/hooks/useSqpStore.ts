@@ -24,6 +24,81 @@ const CHANNEL_NAME = 'smart-q-p-lan-sync';
 const EMERGENCY_BC_NAME = 'smart_qp_emergency';
 const EMERGENCY_RT_CHANNEL = 'smart-qp-emergency-live';
 
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function getBangkokDateStr(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Bangkok' });
+}
+
+function toDbStatus(status: SqpQueue['status']): string {
+  return status.toLowerCase();
+}
+
+function fromDbStatus(raw: unknown): SqpQueue['status'] {
+  const up = String(raw ?? 'WAITING').toUpperCase();
+  if (up === 'CALLING' || up === 'SERVING') return 'SERVING';
+  if (up === 'COMPLETED') return 'COMPLETED';
+  if (up === 'SKIPPED') return 'SKIPPED';
+  return 'WAITING';
+}
+
+function toDbPrefix(prefix: ClinicPrefix): string {
+  return prefix === '' ? 'OPD' : prefix;
+}
+
+function fromDbPrefix(raw: unknown): ClinicPrefix {
+  const s = String(raw ?? '').toUpperCase();
+  if (s === 'OPD' || s === '') return '';
+  if (s === 'N' || s === 'T' || s === 'A' || s === 'E') return s;
+  return '';
+}
+
+function normalizeQueueRow(row: Record<string, unknown>): SqpQueue {
+  return {
+    id: String(row.id ?? generateUuid()),
+    queue_number: String(row.queue_number ?? ''),
+    clinic_prefix: fromDbPrefix(row.clinic_prefix),
+    triage_level: (String(row.triage_level ?? 'WHITE').toUpperCase() as TriageLevel),
+    status: fromDbStatus(row.status),
+    current_station_code: String(row.current_station_code ?? row.assigned_room_code ?? 'EXAM_01') as StationCode,
+    assigned_room_code: String(row.assigned_room_code ?? row.current_station_code ?? 'EXAM_01') as StationCode,
+    created_at: String(row.created_at ?? new Date().toISOString()),
+    called_at: (row.called_at as string | null) ?? null,
+    completed_at: (row.completed_at as string | null) ?? null,
+    wait_time_sec: typeof row.wait_time_sec === 'number' ? row.wait_time_sec : null,
+    service_time_sec: typeof row.service_time_sec === 'number' ? row.service_time_sec : null,
+    called_by_staff: (row.called_by_staff as string | null) ?? null,
+  };
+}
+
+function normalizeLogRow(row: Record<string, unknown>, queueMap: Map<string, SqpQueue>): SqpQueueLog {
+  const qId = String(row.queue_id ?? '');
+  const linked = queueMap.get(qId);
+  const rawAction = String(row.action_type ?? row.action ?? 'CALL').toUpperCase();
+  const action = (rawAction === 'CHANGE_TRIAGE' ? 'TRIAGE_UPDATE' : rawAction) as SqpQueueLog['action'];
+  return {
+    id: String(row.id ?? generateUuid()),
+    queue_id: qId,
+    queue_number: String(row.queue_number ?? linked?.queue_number ?? '-'),
+    triage_level: (String(row.triage_level_snapshot ?? row.triage_level ?? linked?.triage_level ?? 'WHITE').toUpperCase() as TriageLevel),
+    action,
+    station_code: String(row.from_station_code ?? row.station_code ?? 'EXAM_01') as StationCode,
+    target_station_code: (row.to_station_code ?? row.target_station_code ?? null) as StationCode | null,
+    skipped_over_queue: (row.skipped_over_queue as string | null) ?? null,
+    staff_name: String(row.performed_by ?? row.staff_name ?? 'เจ้าหน้าที่'),
+    created_at: String(row.created_at ?? new Date().toISOString()),
+  };
+}
+
 function createInitialDemoQueues(): SqpQueue[] {
   const now = Date.now();
   return [
@@ -292,8 +367,15 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
           setStations(normalizedStations);
         }
       }
-      if (qRes.data) setQueues(qRes.data as SqpQueue[]);
-      if (lRes.data) setLogs(lRes.data as SqpQueueLog[]);
+      let normalizedQueues: SqpQueue[] = [];
+      if (qRes.data) {
+        normalizedQueues = (qRes.data as Record<string, unknown>[]).map(normalizeQueueRow);
+        setQueues(normalizedQueues);
+      }
+      if (lRes.data) {
+        const qMap = new Map(normalizedQueues.map((q) => [q.id, q]));
+        setLogs((lRes.data as Record<string, unknown>[]).map((r) => normalizeLogRow(r, qMap)));
+      }
       if (cRes.data) {
         const fetched = cRes.data as SqpCodeCallLog[];
         setCodeCalls(fetched);
@@ -485,11 +567,37 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
     async (entry: Omit<SqpQueueLog, 'id' | 'created_at'>) => {
       const fullLog: SqpQueueLog = {
         ...entry,
-        id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        id: generateUuid(),
         created_at: new Date().toISOString(),
       };
       if (isSupabaseConfigured && supabase) {
-        await supabase.from('sqp_queue_logs').insert([fullLog]);
+        // sqp_queue_logs_action_type_check allows: CALL, RECALL, TRANSFER, SKIP, COMPLETE, CHANGE_TRIAGE
+        const dbActionType =
+          entry.action === 'TRIAGE_UPDATE'
+            ? 'CHANGE_TRIAGE'
+            : entry.action === 'ISSUE'
+            ? null
+            : entry.action;
+
+        setLogs((prev) => [fullLog, ...prev].slice(0, 300));
+        if (dbActionType) {
+          const { error } = await supabase.from('sqp_queue_logs').insert([
+            {
+              id: fullLog.id,
+              queue_id: entry.queue_id,
+              action_type: dbActionType,
+              from_station_code: entry.station_code,
+              to_station_code: entry.target_station_code ?? null,
+              skipped_over_queue: entry.skipped_over_queue ?? null,
+              triage_level_snapshot: entry.triage_level,
+              performed_by: entry.staff_name,
+              created_at: fullLog.created_at,
+            },
+          ]);
+          if (error) {
+            console.error('[SMART Q P] sqp_queue_logs insert error:', error.message);
+          }
+        }
       } else {
         const next = [fullLog, ...readLocal<SqpQueueLog[]>(STORAGE_LOGS_KEY, [])].slice(0, 300);
         persistLocal(undefined, next, undefined);
@@ -514,7 +622,7 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
       const queueNumber = `${prefix}${nextDigits}`;
 
       const newQueue: SqpQueue = {
-        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: generateUuid(),
         queue_number: queueNumber,
         clinic_prefix: prefix,
         triage_level: triageLevel,
@@ -525,7 +633,28 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
       };
 
       if (isSupabaseConfigured && supabase) {
-        await supabase.from('sqp_queues').insert([newQueue]);
+        setQueues((prev) => [...prev, newQueue]);
+        const { error } = await supabase.from('sqp_queues').insert([
+          {
+            id: newQueue.id,
+            service_date: getBangkokDateStr(),
+            queue_number: newQueue.queue_number,
+            clinic_prefix: toDbPrefix(prefix),
+            triage_level: triageLevel,
+            status: toDbStatus('WAITING'),
+            current_station_code: assignedRoomCode,
+            assigned_room_code: assignedRoomCode,
+            created_at: newQueue.created_at,
+          },
+        ]);
+        if (error) {
+          console.error('[SMART Q P] sqp_queues insert error:', error.message);
+        }
+        emitBroadcast({
+          type: 'QUEUE_SYNC',
+          stationCode: assignedRoomCode,
+          timestamp: Date.now(),
+        });
       } else {
         persistLocal([...queues, newQueue]);
       }
@@ -541,7 +670,7 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
 
       return newQueue;
     },
-    [queues, persistLocal, appendLog]
+    [queues, persistLocal, appendLog, emitBroadcast]
   );
 
   const callQueue = useCallback(
@@ -554,33 +683,17 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
       const nowIso = new Date().toISOString();
       const nowMs = Date.now();
       const targetRoom =
-        stationCode === 'TRIAGE_GATE' ? queue.assigned_room_code : stationCode;
+        stationCode === 'TRIAGE_GATE' || (stationCode as string) === 'ROUTING_01'
+          ? queue.assigned_room_code
+          : stationCode;
       const tvZone = getTvZoneForStation(targetRoom);
       const waitSec = Math.max(
         0,
         Math.round((nowMs - new Date(queue.created_at).getTime()) / 1000)
       );
 
-      if (isSupabaseConfigured && supabase) {
-        await supabase
-          .from('sqp_queues')
-          .update({ status: 'COMPLETED', completed_at: nowIso })
-          .eq('status', 'SERVING')
-          .eq('assigned_room_code', targetRoom);
-
-        await supabase
-          .from('sqp_queues')
-          .update({
-            status: 'SERVING',
-            called_at: nowIso,
-            wait_time_sec: waitSec,
-            current_station_code: targetRoom,
-            assigned_room_code: targetRoom,
-            called_by_staff: staffName,
-          })
-          .eq('id', queue.id);
-      } else {
-        const nextQueues = queues.map((q) => {
+      const applyCallToList = (list: SqpQueue[]) =>
+        list.map((q) => {
           if (q.status === 'SERVING' && q.assigned_room_code === targetRoom) {
             const prevServiceSec = q.called_at
               ? Math.max(0, Math.round((nowMs - new Date(q.called_at).getTime()) / 1000))
@@ -605,7 +718,34 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
           }
           return q;
         });
-        persistLocal(nextQueues);
+
+      if (isSupabaseConfigured && supabase) {
+        setQueues((prev) => applyCallToList(prev));
+
+        const { error: errComplete } = await supabase
+          .from('sqp_queues')
+          .update({ status: toDbStatus('COMPLETED'), completed_at: nowIso })
+          .eq('status', toDbStatus('SERVING'))
+          .eq('assigned_room_code', targetRoom);
+        if (errComplete) {
+          console.error('[SMART Q P] sqp_queues complete previous error:', errComplete.message);
+        }
+
+        const { error: errCall } = await supabase
+          .from('sqp_queues')
+          .update({
+            status: toDbStatus('SERVING'),
+            called_at: nowIso,
+            wait_time_sec: waitSec,
+            current_station_code: targetRoom,
+            assigned_room_code: targetRoom,
+          })
+          .eq('id', queue.id);
+        if (errCall) {
+          console.error('[SMART Q P] sqp_queues call error:', errCall.message);
+        }
+      } else {
+        persistLocal(applyCallToList(queues));
       }
 
       if (skippedOverQueueNumber) {
@@ -682,14 +822,25 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
         ? Math.max(0, Math.round((nowMs - new Date(queue.called_at).getTime()) / 1000))
         : null;
       if (isSupabaseConfigured && supabase) {
-        await supabase
+        setQueues((prev) =>
+          prev.map((q) =>
+            q.id === queue.id
+              ? { ...q, status: 'COMPLETED' as const, completed_at: nowIso, service_time_sec: serviceSec }
+              : q
+          )
+        );
+        const { error } = await supabase
           .from('sqp_queues')
           .update({
-            status: 'COMPLETED',
+            status: toDbStatus('COMPLETED'),
             completed_at: nowIso,
             service_time_sec: serviceSec,
           })
           .eq('id', queue.id);
+        if (error) {
+          console.error('[SMART Q P] sqp_queues complete error:', error.message);
+        }
+        emitBroadcast({ type: 'QUEUE_SYNC', stationCode, timestamp: Date.now() });
       } else {
         const nextQueues = queues.map((q) =>
           q.id === queue.id
@@ -724,14 +875,30 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
       staffName: string
     ) => {
       if (isSupabaseConfigured && supabase) {
-        await supabase
+        setQueues((prev) =>
+          prev.map((q) =>
+            q.id === queue.id
+              ? {
+                  ...q,
+                  status: 'WAITING' as const,
+                  current_station_code: targetRoomCode,
+                  assigned_room_code: targetRoomCode,
+                }
+              : q
+          )
+        );
+        const { error } = await supabase
           .from('sqp_queues')
           .update({
-            status: 'WAITING',
+            status: toDbStatus('WAITING'),
             current_station_code: targetRoomCode,
             assigned_room_code: targetRoomCode,
           })
           .eq('id', queue.id);
+        if (error) {
+          console.error('[SMART Q P] sqp_queues transfer error:', error.message);
+        }
+        emitBroadcast({ type: 'QUEUE_SYNC', stationCode: targetRoomCode, timestamp: Date.now() });
       } else {
         const nextQueues = queues.map((q) =>
           q.id === queue.id
@@ -768,10 +935,17 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
     ) => {
       if (queue.triage_level === newTriage) return;
       if (isSupabaseConfigured && supabase) {
-        await supabase
+        setQueues((prev) =>
+          prev.map((q) => (q.id === queue.id ? { ...q, triage_level: newTriage } : q))
+        );
+        const { error } = await supabase
           .from('sqp_queues')
           .update({ triage_level: newTriage })
           .eq('id', queue.id);
+        if (error) {
+          console.error('[SMART Q P] sqp_queues triage update error:', error.message);
+        }
+        emitBroadcast({ type: 'QUEUE_SYNC', stationCode, timestamp: Date.now() });
       } else {
         const nextQueues = queues.map((q) =>
           q.id === queue.id ? { ...q, triage_level: newTriage } : q
@@ -799,7 +973,7 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
       note?: string;
     }) => {
       const record: SqpCodeCallLog = {
-        id: `cc-${Date.now()}`,
+        id: generateUuid(),
         code_type: params.code.code_type,
         code_title_th: params.code.code_title_th,
         code_title_en: params.code.code_title_en,
@@ -838,13 +1012,25 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
         payload: record,
       });
 
-      // 3. Persist to Supabase in background (fallback without status column if schema omits it)
+      // 3. Persist to Supabase in background (only columns present in sqp_code_call_logs)
       if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase.from('sqp_code_call_logs').insert([record]);
+        const { error } = await supabase.from('sqp_code_call_logs').insert([
+          {
+            id: record.id,
+            code_type: record.code_type,
+            code_title_th: record.code_title_th,
+            code_title_en: record.code_title_en,
+            badge_color: record.badge_color,
+            station_code: record.station_code,
+            station_name_th: record.station_name_th,
+            triggered_by: record.triggered_by,
+            note: record.note ?? null,
+            is_active: true,
+            triggered_at: record.triggered_at,
+          },
+        ]);
         if (error) {
-          const { status: _omitStatus, ...withoutStatus } = record;
-          void _omitStatus;
-          await supabase.from('sqp_code_call_logs').insert([withoutStatus]);
+          console.error('[SMART Q P] sqp_code_call_logs insert error:', error.message);
         }
       }
     },
