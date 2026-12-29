@@ -85,7 +85,8 @@ export const CodeCallModal: React.FC<CodeCallModalProps> = ({
                   .filter((s) => s.is_staff_eligible)
                   .map((s) => (
                     <option key={s.station_code} value={s.station_code}>
-                      {s.name_th} ({s.name_en})
+                      {s.name_th}
+                      {s.name_en ? ` (${s.name_en})` : ''}
                     </option>
                   ))}
               </select>

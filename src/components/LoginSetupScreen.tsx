@@ -364,7 +364,8 @@ export const LoginSetupScreen: React.FC<LoginSetupScreenProps> = ({
                       >
                         {staffStations.map((st) => (
                           <option key={st.station_code} value={st.station_code}>
-                            {st.name_th} ({st.name_en})
+                            {st.name_th}
+                            {st.name_en ? ` (${st.name_en})` : ''}
                           </option>
                         ))}
                       </select>
@@ -398,7 +399,7 @@ export const LoginSetupScreen: React.FC<LoginSetupScreenProps> = ({
                     >
                       {staffStations.map((st) => (
                         <option key={st.station_code} value={st.station_code}>
-                          {st.name_th} ({st.name_en})
+                          {st.name_th}{st.name_en ? ` (${st.name_en})` : ''}
                         </option>
                       ))}
                     </select>

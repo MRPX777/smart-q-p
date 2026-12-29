@@ -643,7 +643,7 @@ export const StaffConsoleScreen: React.FC<StaffConsoleScreenProps> = ({
                     .filter((s) => s.is_transfer_eligible)
                     .map((s) => (
                       <option key={s.station_code} value={s.station_code}>
-                        {s.name_th} ({s.name_en})
+                        {s.name_th}{s.name_en ? ` (${s.name_en})` : ''}
                       </option>
                     ))}
                 </select>
@@ -740,7 +740,7 @@ export const StaffConsoleScreen: React.FC<StaffConsoleScreenProps> = ({
                     .filter((s) => s.is_transfer_eligible)
                     .map((s) => (
                       <option key={s.station_code} value={s.station_code}>
-                        {s.name_th} ({s.name_en})
+                        {s.name_th}{s.name_en ? ` (${s.name_en})` : ''}
                       </option>
                     ))}
                 </select>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EmergencyCodeDefinition } from '../lib/emergencyCodes';
 import { stopAllCodeCallAudioAndTimers } from '../lib/speech';
-import { DEFAULT_STATIONS, getStationNameTh, getTvZoneForStation } from '../lib/stations';
+import { DEFAULT_STATIONS, getStationNameTh, getTvZoneForStation, STATION_MAP } from '../lib/stations';
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
 import { sortQueuesByTriagePriority } from '../lib/triage';
 import type {
@@ -14,6 +14,7 @@ import type {
   SqpStation,
   StationCode,
   TriageLevel,
+  TvZoneCode,
 } from '../types/sqp';
 
 const STORAGE_QUEUES_KEY = 'sqp_demo_queues_v2';
@@ -260,7 +261,37 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
         supabase.from('sqp_code_call_logs').select('*').order('triggered_at', { ascending: false }).limit(50),
       ]);
 
-      if (stRes.data && stRes.data.length > 0) setStations(stRes.data as SqpStation[]);
+      if (stRes.data && stRes.data.length > 0) {
+        const normalizedStations: SqpStation[] = (stRes.data as Record<string, unknown>[])
+          .filter((row) => row.is_active !== false)
+          .map((row, idx) => {
+            const code = String(row.station_code ?? '') as StationCode;
+            const fallback = STATION_MAP[code];
+            const nameTh = String(row.name_th || row.station_name_th || fallback?.name_th || code);
+            const nameEn = String(row.name_en || row.station_name_en || fallback?.name_en || code);
+            const deptTh = String(
+              row.department_th || row.department_name_th || fallback?.department_th || 'แผนกผู้ป่วยนอก'
+            );
+            const deptEn = String(
+              row.department_en || row.department_name_en || fallback?.department_en || 'GENERAL OPD'
+            );
+            return {
+              id: String(row.id ?? fallback?.id ?? `st-${idx}`),
+              station_code: code,
+              tv_zone: (row.tv_zone as TvZoneCode | null) ?? fallback?.tv_zone ?? null,
+              name_th: nameTh,
+              name_en: nameEn,
+              department_th: deptTh,
+              department_en: deptEn,
+              is_staff_eligible: row.is_staff_eligible !== false,
+              is_transfer_eligible: row.is_transfer_eligible !== false,
+              sort_order: typeof row.sort_order === 'number' ? row.sort_order : fallback?.sort_order ?? idx,
+            };
+          });
+        if (normalizedStations.length > 0) {
+          setStations(normalizedStations);
+        }
+      }
       if (qRes.data) setQueues(qRes.data as SqpQueue[]);
       if (lRes.data) setLogs(lRes.data as SqpQueueLog[]);
       if (cRes.data) {
