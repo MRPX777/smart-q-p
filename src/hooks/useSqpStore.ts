@@ -316,6 +316,7 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
   const emergencyBcRef = useRef<BroadcastChannel | null>(null);
   const supabaseChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
   const emergencyChannelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
+  const isFetchingRef = useRef<boolean>(false);
 
   const emitBroadcast = useCallback((event: BroadcastEvent) => {
     if (bcRef.current) {
@@ -331,7 +332,8 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
   }, []);
 
   const fetchFromSupabase = useCallback(async () => {
-    if (!supabase) return;
+    if (!supabase || isFetchingRef.current) return;
+    isFetchingRef.current = true;
     try {
       const [stRes, qRes, lRes, cRes] = await Promise.all([
         supabase.from('sqp_stations').select('*').order('sort_order', { ascending: true }),
@@ -389,6 +391,7 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
     } catch {
       setIsOnline(false);
     } finally {
+      isFetchingRef.current = false;
       setLoading(false);
     }
   }, []);
@@ -512,7 +515,11 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
         fetchFromSupabase();
       })
       .on('broadcast', { event: 'sqp_event' }, ({ payload }) => {
-        onBroadcastRef.current?.(payload as BroadcastEvent);
+        const evt = payload as BroadcastEvent;
+        if (evt?.type === 'QUEUE_SYNC' || evt?.type === 'CALL') {
+          fetchFromSupabase();
+        }
+        onBroadcastRef.current?.(evt);
       })
       .subscribe((status) => {
         setIsOnline(status === 'SUBSCRIBED');
@@ -536,7 +543,27 @@ export function useSqpStore(onBroadcast?: (event: BroadcastEvent) => void) {
 
     emergencyChannelRef.current = emergencyChannel;
 
+    // Resilient auto-refresh fallback (4s while visible + instant refresh on focus/online)
+    const pollInterval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchFromSupabase();
+      }
+    }, 4000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        fetchFromSupabase();
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('online', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
+      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       bcRef.current?.close();
       emergencyBcRef.current?.close();
       supabase?.removeChannel(channel);

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { LoginSetupScreen, type AuthenticatedStaffSession } from './components/LoginSetupScreen';
 import { SplashScreen } from './components/SplashScreen';
 import { StaffConsoleScreen } from './components/StaffConsoleScreen';
@@ -11,30 +11,79 @@ import {
   stopAllCodeCallAudioAndTimers,
 } from './lib/speech';
 import { getTvZoneForStation, TV_ZONE_MAP } from './lib/stations';
+import { isSupabaseConfigured, supabase } from './lib/supabaseClient';
 import type { BroadcastEvent, StationCode, TvZoneCode } from './types/sqp';
 
 type AppScreen = 'SPLASH' | 'LOGIN_SETUP' | 'STAFF' | 'TV';
 
+const ACTIVE_STAFF_SESSION_KEY = 'sqp_active_staff_session_v1';
+
+interface SavedStaffSession {
+  userId?: string | null;
+  username: string;
+  fullName: string;
+  stationCode: StationCode;
+}
+
+function readSavedStaffSession(): SavedStaffSession | null {
+  try {
+    const raw = localStorage.getItem(ACTIVE_STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedStaffSession;
+    if (parsed && parsed.username && parsed.stationCode) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStaffSession(session: SavedStaffSession | null) {
+  try {
+    if (!session) {
+      localStorage.removeItem(ACTIVE_STAFF_SESSION_KEY);
+    } else {
+      localStorage.setItem(ACTIVE_STAFF_SESSION_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getInitialRoute(): {
   screen: AppScreen;
   tvZone: TvZoneCode;
+  savedStaff: SavedStaffSession | null;
 } {
   const params = new URLSearchParams(window.location.search);
   const mode = params.get('mode');
   const zone = params.get('zone') as TvZoneCode | null;
   if (mode === 'tv' && zone && TV_ZONE_MAP[zone]) {
-    return { screen: 'TV', tvZone: zone };
+    return { screen: 'TV', tvZone: zone, savedStaff: null };
   }
-  return { screen: 'SPLASH', tvZone: 'TV_ZONE_2_OPD' };
+  const savedStaff = readSavedStaffSession();
+  if (savedStaff) {
+    return { screen: 'STAFF', tvZone: 'TV_ZONE_2_OPD', savedStaff };
+  }
+  return { screen: 'SPLASH', tvZone: 'TV_ZONE_2_OPD', savedStaff: null };
 }
 
 export function App() {
   const initial = getInitialRoute();
   const [screen, setScreen] = useState<AppScreen>(initial.screen);
-  const [staffUserId, setStaffUserId] = useState<string | null | undefined>(undefined);
-  const [staffUsername, setStaffUsername] = useState<string>('เจ้าหน้าที่คัดกรอง');
-  const [staffName, setStaffName] = useState<string>('เจ้าหน้าที่คัดกรอง');
-  const [staffStation, setStaffStation] = useState<StationCode>('TRIAGE_GATE');
+  const [staffUserId, setStaffUserId] = useState<string | null | undefined>(
+    initial.savedStaff?.userId
+  );
+  const [staffUsername, setStaffUsername] = useState<string>(
+    initial.savedStaff?.username ?? 'เจ้าหน้าที่คัดกรอง'
+  );
+  const [staffName, setStaffName] = useState<string>(
+    initial.savedStaff?.fullName ?? 'เจ้าหน้าที่คัดกรอง'
+  );
+  const [staffStation, setStaffStation] = useState<StationCode>(
+    initial.savedStaff?.stationCode ?? 'ROUTING_01' as StationCode
+  );
   const [tvZone, setTvZone] = useState<TvZoneCode>(initial.tvZone);
   const [blinkTrigger, setBlinkTrigger] = useState<number>(0);
   const [isAnnouncing, setIsAnnouncing] = useState<boolean>(false);
@@ -95,6 +144,36 @@ export function App() {
 
   const store = useSqpStore(handleBroadcast);
 
+  // Verify persisted Staff Console session against Supabase Auth on load / auth changes
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    let active = true;
+
+    if (screenRef.current === 'STAFF') {
+      supabase.auth.getSession().then(({ data }) => {
+        if (!active) return;
+        if (!data.session?.user) {
+          saveStaffSession(null);
+          setScreen('LOGIN_SETUP');
+        }
+      });
+    }
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        saveStaffSession(null);
+        if (screenRef.current === 'STAFF') {
+          setScreen('LOGIN_SETUP');
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
+  }, []);
+
   const handleSplashFinish = useCallback(() => {
     setScreen('LOGIN_SETUP');
   }, []);
@@ -104,11 +183,19 @@ export function App() {
     setStaffUsername(session.username);
     setStaffName(session.fullName);
     setStaffStation(session.stationCode);
+    saveStaffSession({
+      userId: session.userId,
+      username: session.username,
+      fullName: session.fullName,
+      stationCode: session.stationCode,
+    });
     setScreen('STAFF');
   }, []);
 
   const handleLaunchTv = useCallback((zone: TvZoneCode) => {
     setTvZone(zone);
+    const url = `${window.location.pathname}?mode=tv&zone=${zone}`;
+    window.history.replaceState({}, '', url);
     setScreen('TV');
   }, []);
 
@@ -176,9 +263,20 @@ export function App() {
           })
         }
         onResolveCodeCall={(id) => store.resolveCodeCall(id, staffName)}
-        onChangeStation={(nextStation) => setStaffStation(nextStation)}
+        onChangeStation={(nextStation) => {
+          setStaffStation(nextStation);
+          saveStaffSession({
+            userId: staffUserId,
+            username: staffUsername,
+            fullName: staffName,
+            stationCode: nextStation,
+          });
+        }}
         onOpenTvInNewTab={handleOpenTvInNewTab}
-        onLogout={() => setScreen('LOGIN_SETUP')}
+        onLogout={() => {
+          saveStaffSession(null);
+          setScreen('LOGIN_SETUP');
+        }}
       />
     );
   }
